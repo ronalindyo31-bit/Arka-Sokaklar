@@ -194,6 +194,44 @@ func label(p, angle, t):
 	l.rotation.y = angle
 	add_child(l)
 
+func bounds(n, xf):
+	var out = AABB()
+	var first = true
+	if n is MeshInstance3D and n.mesh:
+		out = xf * n.mesh.get_aabb()
+		first = false
+	for c in n.get_children():
+		if c is Node3D:
+			var b = bounds(c, xf * c.transform)
+			if b.size != Vector3.ZERO:
+				out = b if first else out.merge(b)
+				first = false
+	return out
+
+# Kenney (CC0) modelini istenen boyuta getirip yere oturtur.
+func kit(path, p, size, turn = 0.0):
+	var full = "res://kits/" + path + ".glb"
+	if not ResourceLoader.exists(full):
+		return false
+	var holder = Node3D.new()
+	var n = load(full).instantiate()
+	holder.add_child(n)
+	add_child(holder)
+	var b = bounds(n, n.transform)
+	var sc = Vector3.ONE
+	if size.x > 0:
+		sc = Vector3(size.x / b.size.x, size.y / b.size.y, size.z / b.size.z)
+	elif size.y > 0:
+		sc *= size.y / b.size.y
+	else:
+		sc *= size.z / b.size.z
+	var c = b.get_center()
+	n.position -= Vector3(c.x, b.position.y, c.z)
+	holder.scale = sc
+	holder.rotation.y = turn
+	holder.position = p
+	return true
+
 func build_city():
 	box(Vector3(0, -0.55, 0), Vector3(150, 1, 150), Color(0.42, 0.38, 0.36))
 	var dash = BoxMesh.new()
@@ -225,23 +263,28 @@ func build_city():
 			if x == 0 and z == 0:
 				continue
 			var h = 6 + 3 * (abs(x * 3 + z * 2) % 3)
-			var b = box(p + Vector3.UP * h / 2.0, Vector3(12, h, 12), Color.WHITE)
-			b.material_override = walls_mats[k % 4]
-			box(p + Vector3.UP * (h + 0.25), Vector3(12.8, 0.5, 12.8), Color(0.62, 0.25, 0.18))
-			box(p + Vector3(2.5, h + 1.0, -2), Vector3(1.6, 1.0, 1.6), Color(0.5, 0.5, 0.55))
+			var letter = "abcdefghijklmn"[k % 14]
+			var outer = abs(x) == 2 or abs(z) == 2
+			var path = "suburban/building-type-" + letter if outer else "commercial/building-" + letter
+			var ready_model = kit(path, p, Vector3(12, 7 if outer else h + 2, 12))
+			if not ready_model:
+				var b = box(p + Vector3.UP * h / 2.0, Vector3(12, h, 12), Color.WHITE)
+				b.material_override = walls_mats[k % 4]
+				box(p + Vector3.UP * (h + 0.25), Vector3(12.8, 0.5, 12.8), Color(0.62, 0.25, 0.18))
+				box(p + Vector3(2.5, h + 1.0, -2), Vector3(1.6, 1.0, 1.6), Color(0.5, 0.5, 0.55))
 			var shop = shops[k % 5]
 			for side in [-1, 1]:
-				box(p + Vector3(0, 1.3, side * 6.05), Vector3(9, 2.6, 0.1), Color(1.0, 0.7, 0.35), true)
 				box(p + Vector3(0, 3.1, side * 6.15), Vector3(10, 0.9, 0.2), shop[1])
 				box(p + Vector3(0, 2.6, side * 6.6), Vector3(10, 0.12, 1.1), shop[1])
 				label(p + Vector3(0, 3.1, side * 6.27), 0.0 if side > 0 else PI, shop[0])
-				for i in [-4.5, -1.5, 1.5, 4.5]:
-					box(p + Vector3(i, 1.3, side * 6.12), Vector3(0.14, 2.6, 0.06), Color(0.2, 0.12, 0.1))
+				if not ready_model:
+					box(p + Vector3(0, 1.3, side * 6.05), Vector3(9, 2.6, 0.1), Color(1.0, 0.7, 0.35), true)
 			walls.append(p)
 			k += 1
 			var t = p + Vector3(7.3, 0, 7.3)
-			cyl(t + Vector3.UP, 0.22, 0.16, 2.0, Color(0.35, 0.22, 0.14))
-			ball(t + Vector3.UP * 2.6, 1.0, Color(0.22, 0.42, 0.18))
+			if not kit("suburban/tree-large", t, Vector3(0, 3.8, 0)):
+				cyl(t + Vector3.UP, 0.22, 0.16, 2.0, Color(0.35, 0.22, 0.14))
+				ball(t + Vector3.UP * 2.6, 1.0, Color(0.22, 0.42, 0.18))
 			var l = p + Vector3(-7.5, 0, -7.5)
 			cyl(l + Vector3.UP * 2.2, 0.1, 0.07, 4.4, Color(0.12, 0.12, 0.14))
 			ball(l + Vector3.UP * 4.5, 0.25, Color(1.0, 0.85, 0.5), true)
@@ -250,6 +293,11 @@ func build_city():
 	for spot in [Vector2(-14.6, -26), Vector2(-14.6, 6), Vector2(14.6, -4), Vector2(14.6, 30), Vector2(-33.4, 20), Vector2(33.4, -20)]:
 		car(Vector3(spot.x, 0, spot.y), colors[ci % 4])
 		ci += 1
+	var far = 0
+	for x in [-60, -36, -12, 12, 60]:
+		kit("commercial/building-skyscraper-" + "abcde"[far], Vector3(x, 0, -82), Vector3(0, 24 + far * 3, 0))
+		kit("commercial/building-skyscraper-" + "abcde"[4 - far], Vector3(x, 0, 82), Vector3(0, 22 + far * 2, 0), PI)
+		far += 1
 	var m = Vector3(30, 0, -74)
 	box(m + Vector3(9, 4, 0), Vector3(12, 8, 12), Color(0.85, 0.8, 0.7))
 	ball(m + Vector3(9, 8, 0), 5.0, Color(0.3, 0.45, 0.55))
@@ -258,6 +306,10 @@ func build_city():
 	cyl(m + Vector3.UP * 22, 1.0, 0.0, 4, Color(0.25, 0.3, 0.4))
 
 func car(p, c):
+	var kinds = ["sedan", "taxi", "suv", "hatchback-sports", "van", "police"]
+	if kit("cars/" + kinds[cars.size() % 6], p, Vector3(0, 0, 4.2)):
+		cars.append(p)
+		return
 	box(p + Vector3(0, 0.6, 0), Vector3(1.8, 0.55, 4.2), c)
 	box(p + Vector3(0, 1.13, 0.25), Vector3(1.65, 0.5, 2.1), Color(0.07, 0.09, 0.14))
 	box(p + Vector3(0, 1.42, 0.25), Vector3(1.6, 0.1, 1.7), c)
