@@ -18,6 +18,21 @@ jobs:
           unzip -q Godot_v$V-stable_export_templates.tpz -d /tmp/t
           mv /tmp/t/templates ~/.local/share/godot/export_templates/$V.stable
           rm *.zip *.tpz
+      - name: 3D modelleri indir (Kenney, CC0)
+        run: |
+          set -e
+          get() {
+            url=$(curl -fsSL "https://kenney.nl/assets/$1" | grep -oE "https://kenney.nl/media/pages/assets/[^\"']+\.zip" | head -n 1)
+            curl -fsSL "$url" -o /tmp/$2.zip
+            unzip -q /tmp/$2.zip -d /tmp/$2
+            dir=$(find /tmp/$2 -type d -name 'GLB format' | head -n 1)
+            mkdir -p kits/$2
+            cp -r "$dir"/. kits/$2/
+          }
+          get city-kit-commercial commercial
+          get city-kit-suburban suburban
+          get car-kit cars
+          ls kits/*
       - name: APK derle
         run: |
           keytool -genkeypair -keystore /tmp/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 10000 -dname "CN=Debug"
