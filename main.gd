@@ -35,18 +35,39 @@ var stick = Vector2.ZERO
 var ui: Control
 var horn: AudioStreamPlayer
 var cover: Texture2D
+var mats = {}
+var cars = []
+var people = []
+var look_id = -1
+var yaw = 0.0
 
 func _ready():
+	var sky_mat = ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.32, 0.27, 0.55)
+	sky_mat.sky_horizon_color = Color(1.0, 0.58, 0.32)
+	sky_mat.ground_horizon_color = Color(0.8, 0.45, 0.35)
+	var sky = Sky.new()
+	sky.sky_material = sky_mat
 	var env = Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.62, 0.68, 0.76)
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.7, 0.7, 0.75)
+	env.ambient_light_color = Color(0.75, 0.62, 0.65)
+	env.ambient_light_energy = 0.7
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.9, 0.55, 0.4)
+	env.fog_density = 0.006
+	env.fog_sky_affect = 0.0
 	var we = WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	var sun = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-50, -30, 0)
+	sun.rotation_degrees = Vector3(-32, -40, 0)
+	sun.light_color = Color(1.0, 0.76, 0.5)
+	sun.light_energy = 1.3
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 60.0
 	add_child(sun)
 	cam = Camera3D.new()
 	add_child(cam)
@@ -65,7 +86,7 @@ func _ready():
 	npc.position = TALKER + Vector3.UP * 0.75
 	pose_stand(npc)
 	marker = box(Vector3.ZERO, Vector3(2.5, 0.1, 2.5), Color.YELLOW)
-	snow()
+	spawn_people()
 	make_horn()
 	if ResourceLoader.exists("res://Assets/Art/kapak.png"):
 		cover = load("res://Assets/Art/kapak.png")
@@ -78,17 +99,45 @@ func _ready():
 	layer.add_child(ui)
 	load_game()
 
-func box(p, s, c):
-	var m = MeshInstance3D.new()
+func mat(c, glow = false):
+	var key = [c, glow]
+	if not mats.has(key):
+		var m = StandardMaterial3D.new()
+		m.albedo_color = c
+		if glow:
+			m.emission_enabled = true
+			m.emission = c
+		mats[key] = m
+	return mats[key]
+
+func shape(mesh, p, m):
+	var n = MeshInstance3D.new()
+	n.mesh = mesh
+	n.material_override = m
+	n.position = p
+	add_child(n)
+	return n
+
+func box(p, s, c, glow = false):
 	var b = BoxMesh.new()
 	b.size = s
-	var mat = StandardMaterial3D.new()
-	mat.albedo_color = c
-	b.material = mat
-	m.mesh = b
-	m.position = p
-	add_child(m)
-	return m
+	return shape(b, p, mat(c, glow))
+
+func cyl(p, bottom, top, h, c):
+	var m = CylinderMesh.new()
+	m.bottom_radius = bottom
+	m.top_radius = top
+	m.height = h
+	m.radial_segments = 10
+	return shape(m, p, mat(c))
+
+func ball(p, r, c, glow = false):
+	var m = SphereMesh.new()
+	m.radius = r
+	m.height = r * 2
+	m.radial_segments = 12
+	m.rings = 6
+	return shape(m, p, mat(c, glow))
 
 func model(file, parent) -> Node3D:
 	var path = "res://Assets/Resources/" + file + ".glb"
@@ -119,35 +168,119 @@ func stand():
 	rider.position = Vector3(0, 0.75, 0)
 	pose_stand(rider)
 
+func facade(wall):
+	var img = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(wall)
+	img.fill_rect(Rect2i(0, 60, 64, 4), wall.darkened(0.35))
+	img.fill_rect(Rect2i(14, 12, 36, 40), Color(0.92, 0.88, 0.8))
+	img.fill_rect(Rect2i(17, 15, 30, 34), Color(0.16, 0.2, 0.3))
+	img.fill_rect(Rect2i(17, 15, 14, 14), Color(1.0, 0.72, 0.35))
+	img.fill_rect(Rect2i(31, 15, 2, 34), Color(0.92, 0.88, 0.8))
+	img.generate_mipmaps()
+	var m = StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3.ONE / 3.0
+	return m
+
+func label(p, angle, t):
+	var l = Label3D.new()
+	l.text = t
+	l.font_size = 120
+	l.pixel_size = 0.008
+	l.outline_size = 24
+	l.position = p
+	l.rotation.y = angle
+	add_child(l)
+
 func build_city():
-	box(Vector3(0, -0.55, 0), Vector3(140, 1, 140), Color(0.82, 0.84, 0.87))
-	var colors = [Color(0.45, 0.43, 0.42), Color(0.7, 0.5, 0.4), Color(0.8, 0.72, 0.55)]
+	box(Vector3(0, -0.55, 0), Vector3(150, 1, 150), Color(0.42, 0.38, 0.36))
+	var dash = BoxMesh.new()
+	dash.size = Vector3(0.18, 0.02, 2.0)
+	var mm = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = dash
+	mm.instance_count = 176
+	var n = 0
+	for line in [-36, -12, 12, 36]:
+		box(Vector3(line, -0.05, 0), Vector3(7, 0.02, 132), Color(0.17, 0.16, 0.19))
+		box(Vector3(0, -0.048, line), Vector3(132, 0.02, 7), Color(0.17, 0.16, 0.19))
+		for i in 22:
+			var at = -63 + i * 6
+			mm.set_instance_transform(n, Transform3D(Basis(), Vector3(line, -0.03, at)))
+			mm.set_instance_transform(n + 1, Transform3D(Basis(Vector3.UP, PI / 2), Vector3(at, -0.028, line)))
+			n += 2
+	var lines = MultiMeshInstance3D.new()
+	lines.multimesh = mm
+	lines.material_override = mat(Color(0.95, 0.85, 0.5))
+	add_child(lines)
+	var walls_mats = [facade(Color(0.85, 0.55, 0.42)), facade(Color(0.92, 0.78, 0.55)), facade(Color(0.62, 0.66, 0.7)), facade(Color(0.72, 0.42, 0.38))]
+	var shops = [["BAKKAL", Color(0.75, 0.08, 0.08)], ["BERBER", Color(0.08, 0.08, 0.1)], ["ÇAY OCAĞI", Color(0.1, 0.4, 0.22)], ["DÖNERCİ", Color(0.75, 0.38, 0.0)], ["TAMİRCİ", Color(0.1, 0.28, 0.6)]]
+	var k = 0
 	for x in range(-2, 3):
 		for z in range(-2, 3):
+			var p = Vector3(x * 24, 0, z * 24)
+			box(p + Vector3(0, -0.04, 0), Vector3(16, 0.04, 16), Color(0.6, 0.55, 0.52))
 			if x == 0 and z == 0:
 				continue
-			var p = Vector3(x * 24, 0, z * 24)
-			var h = 4 + abs(x * 3 + z * 2) % 5
-			box(p + Vector3.UP * h / 2.0, Vector3(12, h, 12), colors[abs(x + z * 2) % 3])
-			box(p + Vector3.UP * (h + 0.2), Vector3(12.8, 0.4, 12.8), Color.WHITE)
+			var h = 6 + 3 * (abs(x * 3 + z * 2) % 3)
+			var b = box(p + Vector3.UP * h / 2.0, Vector3(12, h, 12), Color.WHITE)
+			b.material_override = walls_mats[k % 4]
+			box(p + Vector3.UP * (h + 0.25), Vector3(12.8, 0.5, 12.8), Color(0.62, 0.25, 0.18))
+			box(p + Vector3(2.5, h + 1.0, -2), Vector3(1.6, 1.0, 1.6), Color(0.5, 0.5, 0.55))
+			var shop = shops[k % 5]
 			for side in [-1, 1]:
-				for i in [-1, 0, 1]:
-					box(p + Vector3(i * 3.5, 2.5, side * 6.02), Vector3(1.8, 1.4, 0.05), Color(0.15, 0.2, 0.28))
+				box(p + Vector3(0, 1.3, side * 6.05), Vector3(9, 2.6, 0.1), Color(1.0, 0.7, 0.35), true)
+				box(p + Vector3(0, 3.1, side * 6.15), Vector3(10, 0.9, 0.2), shop[1])
+				box(p + Vector3(0, 2.6, side * 6.6), Vector3(10, 0.12, 1.1), shop[1])
+				label(p + Vector3(0, 3.1, side * 6.27), 0.0 if side > 0 else PI, shop[0])
+				for i in [-4.5, -1.5, 1.5, 4.5]:
+					box(p + Vector3(i, 1.3, side * 6.12), Vector3(0.14, 2.6, 0.06), Color(0.2, 0.12, 0.1))
 			walls.append(p)
+			k += 1
+			var t = p + Vector3(7.3, 0, 7.3)
+			cyl(t + Vector3.UP, 0.22, 0.16, 2.0, Color(0.35, 0.22, 0.14))
+			ball(t + Vector3.UP * 2.6, 1.0, Color(0.22, 0.42, 0.18))
+			var l = p + Vector3(-7.5, 0, -7.5)
+			cyl(l + Vector3.UP * 2.2, 0.1, 0.07, 4.4, Color(0.12, 0.12, 0.14))
+			ball(l + Vector3.UP * 4.5, 0.25, Color(1.0, 0.85, 0.5), true)
+	var colors = [Color(0.92, 0.92, 0.94), Color(0.7, 0.08, 0.08), Color(0.1, 0.2, 0.45), Color(0.08, 0.08, 0.09)]
+	var ci = 0
+	for spot in [Vector2(-14.6, -26), Vector2(-14.6, 6), Vector2(14.6, -4), Vector2(14.6, 30), Vector2(-33.4, 20), Vector2(33.4, -20)]:
+		car(Vector3(spot.x, 0, spot.y), colors[ci % 4])
+		ci += 1
+	var m = Vector3(30, 0, -74)
+	box(m + Vector3(9, 4, 0), Vector3(12, 8, 12), Color(0.85, 0.8, 0.7))
+	ball(m + Vector3(9, 8, 0), 5.0, Color(0.3, 0.45, 0.55))
+	cyl(m + Vector3.UP * 10, 1.2, 1.0, 20, Color(0.92, 0.88, 0.8))
+	cyl(m + Vector3.UP * 15, 1.7, 1.7, 0.6, Color(0.8, 0.72, 0.6))
+	cyl(m + Vector3.UP * 22, 1.0, 0.0, 4, Color(0.25, 0.3, 0.4))
 
-func snow():
-	var s = CPUParticles3D.new()
-	var flake = BoxMesh.new()
-	flake.size = Vector3.ONE * 0.05
-	s.mesh = flake
-	s.amount = 500
-	s.lifetime = 6.0
-	s.preprocess = 6.0
-	s.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	s.emission_box_extents = Vector3(40, 1, 40)
-	s.gravity = Vector3(0, -0.6, 0)
-	s.position.y = 10
-	add_child(s)
+func car(p, c):
+	box(p + Vector3(0, 0.6, 0), Vector3(1.8, 0.55, 4.2), c)
+	box(p + Vector3(0, 1.13, 0.25), Vector3(1.65, 0.5, 2.1), Color(0.07, 0.09, 0.14))
+	box(p + Vector3(0, 1.42, 0.25), Vector3(1.6, 0.1, 1.7), c)
+	for x in [-0.55, 0.55]:
+		box(p + Vector3(x, 0.65, -2.11), Vector3(0.4, 0.18, 0.04), Color(0.8, 0.9, 1.0), true)
+		box(p + Vector3(x, 0.65, 2.11), Vector3(0.4, 0.18, 0.04), Color(0.9, 0.1, 0.05), true)
+	for x in [-0.88, 0.88]:
+		for z in [-1.4, 1.4]:
+			var w = cyl(p + Vector3(x, 0.36, z), 0.38, 0.38, 0.28, Color(0.05, 0.05, 0.05))
+			w.rotation.z = PI / 2
+	cars.append(p)
+
+func spawn_people():
+	for i in 8:
+		var n = model("rider", self)
+		pose_stand(n)
+		n.position = Vector3([-7.5, 7.5, -16.5, 16.5][i % 4], 0.75, -40 + i * 11)
+		people.append({"node": n, "dir": 1.0 if i % 2 == 0 else -1.0})
+
+func walk(n, amount):
+	var swing = sin(Time.get_ticks_msec() * 0.009) * 30 * amount
+	pose(n, "thigh_L", -90 + swing)
+	pose(n, "thigh_R", -90 - swing)
 
 func make_horn():
 	var data = PackedByteArray()
@@ -182,6 +315,8 @@ func _input(e):
 	if e is InputEventScreenTouch:
 		if not e.pressed:
 			fingers.erase(e.index)
+			if e.index == look_id:
+				look_id = -1
 			if e.index == stick_id:
 				stick_id = -1
 				stick = Vector2.ZERO
@@ -191,6 +326,8 @@ func _input(e):
 				fingers[e.index] = e.position
 				b[1].call()
 				return
+		if page == "game" and e.position.x >= 600:
+			look_id = e.index
 		if page == "game" and e.position.x < 600 and e.position.y > 340:
 			stick_id = e.index
 			stick_from = e.position
@@ -201,6 +338,8 @@ func _input(e):
 			stick = ((e.position - stick_from) / 80.0).limit_length(1.0)
 		else:
 			fingers[e.index] = e.position
+			if e.index == look_id:
+				yaw -= e.relative.x * 0.006
 
 func holding(r):
 	for p in fingers.values():
@@ -212,7 +351,16 @@ func _process(dt):
 	marker.position = SPOTS[job % 4] + Vector3.UP * 0.05
 	if page == "game":
 		play(dt)
-	var back = player.global_transform.basis.z
+	if abs(speed) > 1.0 and not fingers.has(look_id):
+		yaw = lerp_angle(yaw, 0.0, min(1.0, dt * 2))
+	var back = player.global_transform.basis.z.rotated(Vector3.UP, yaw)
+	for p in people:
+		var n = p.node
+		n.position.z += p.dir * dt * 1.3
+		if abs(n.position.z) > 55:
+			p.dir *= -1.0
+		n.rotation.y = PI if p.dir > 0 else 0.0
+		walk(n, 0.8)
 	cam.position = cam.position.lerp(player.position + back * 5.0 + Vector3.UP * 2.8, min(1.0, dt * 6))
 	cam.look_at(player.position + Vector3.UP * 1.2)
 	ui.queue_redraw()
@@ -241,6 +389,9 @@ func play(dt):
 	var hit = abs(next.x) > 66 or abs(next.z) > 66
 	for w in walls:
 		if abs(next.x - w.x) < 6.5 and abs(next.z - w.z) < 6.5:
+			hit = true
+	for c in cars:
+		if abs(next.x - c.x) < 1.3 and abs(next.z - c.z) < 2.5:
 			hit = true
 	if hit:
 		speed = 0.0
