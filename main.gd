@@ -8,6 +8,7 @@ const PLACES = ["Bakkal", "Çay Ocağı", "Berber", "Tamirci"]
 const SPOTS = [Vector3(-24, 0, 15), Vector3(24, 0, 15), Vector3(-24, 0, -15), Vector3(24, 0, -15)]
 const TALKER = Vector3(7, 0, -9)
 const GAS = Rect2(1380, 540, 180, 140)
+const WHEELIE = Rect2(1400, 270, 160, 100)
 const BRAKE = Rect2(1180, 580, 170, 100)
 
 var page = "menu"
@@ -21,6 +22,14 @@ var speed = 0.0
 var msg = ""
 var msg_time = 0.0
 var riding = -1
+var sens = 5
+var pitch = 0.0
+var lift = 0.0
+var sun_ref: DirectionalLight3D
+var traffic = []
+var coins = []
+var food = 100.0
+var water = 100.0
 var player: Node3D
 var rider: Node3D
 var cam: Camera3D
@@ -77,6 +86,7 @@ func _ready():
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 60.0
 	add_child(sun)
+	sun_ref = sun
 	cam = Camera3D.new()
 	add_child(cam)
 	build_city()
@@ -111,6 +121,9 @@ func _ready():
 	add_child(neon_light)
 	load_game()
 	make_shots()
+	spawn_extras()
+	if FileAccess.file_exists("user://hassas.dat"):
+		sens = FileAccess.open("user://hassas.dat", FileAccess.READ).get_var()
 	billboard(Vector3(0, 0, -8.3), 0.0)
 	billboard(Vector3(-8.3, 0, 3), PI / 2)
 
@@ -430,7 +443,8 @@ func _input(e):
 		else:
 			fingers[e.index] = e.position
 			if e.index == look_id:
-				yaw -= e.relative.x * 0.006
+				yaw -= e.relative.x * 0.0014 * sens
+				pitch = clamp(pitch + e.relative.y * 0.0012 * sens, -0.35, 0.9)
 
 func holding(r):
 	for p in fingers.values():
@@ -445,6 +459,7 @@ func _process(dt):
 	marker.position = SPOTS[job % 4] + Vector3.UP * 0.05
 	if page == "game":
 		play(dt)
+		update_world(dt)
 	if abs(speed) > 1.0 and not fingers.has(look_id):
 		yaw = lerp_angle(yaw, 0.0, min(1.0, dt * 2))
 	var back = player.global_transform.basis.z.rotated(Vector3.UP, yaw)
@@ -456,7 +471,7 @@ func _process(dt):
 		n.rotation.y = PI if p.dir > 0 else 0.0
 		walk(n, 0.8)
 	if page == "game" or page == "talk":
-		cam.position = cam.position.lerp(player.position + back * 5.0 + Vector3.UP * 2.8 + (back * 3.0 + Vector3.UP * 1.5 if far_cam else Vector3.ZERO), min(1.0, dt * 6))
+		cam.position = cam.position.lerp(player.position + back * 5.0 + Vector3.UP * (2.8 + pitch * 5.0) + (back * 3.0 + Vector3.UP * 1.5 if far_cam else Vector3.ZERO), min(1.0, dt * 6))
 		cam.look_at(player.position + Vector3.UP * 1.2)
 	else:
 		# Menüde mahallenin üstünde yavaşça dönen kamera
@@ -490,6 +505,9 @@ func play(dt):
 	for w in walls:
 		if abs(next.x - w.x) < 6.5 and abs(next.z - w.z) < 6.5:
 			hit = true
+	for t in traffic:
+		if next.distance_to(t.node.position) < 2.0:
+			hit = true
 	for c in cars:
 		if abs(next.x - c.x) < 1.3 and abs(next.z - c.z) < 2.5:
 			hit = true
@@ -500,6 +518,17 @@ func play(dt):
 	if riding >= 0:
 		bikes[riding].position = player.position
 		bikes[riding].rotation = Vector3(0, player.rotation.y, -x * speed * 0.015)
+		# Şaha kaldırma: arka teker ekseni etrafında döndür
+		var up = holding(WHEELIE) and speed > 4
+		lift = move_toward(lift, 0.6 if up else 0.0, dt * 2)
+		var axle = Vector3(0, 0.31, 0.62)
+		var turn = Basis(Vector3.RIGHT, lift)
+		bikes[riding].position += player.basis * (axle - turn * axle)
+		bikes[riding].rotation.x = lift
+		rider.position = axle + turn * (Vector3(0, 0.98, 0.3) - axle)
+		rider.rotation.x = lift
+		if lift > 0.45:
+			money += 1
 	else:
 		var swing = sin(Time.get_ticks_msec() * 0.009) * 30 * clamp(abs(speed), 0.0, 1.0)
 		pose(rider, "thigh_L", -90 + swing)
@@ -516,9 +545,13 @@ func act():
 			say("Önce yavaşla")
 			return
 		bikes[riding].rotation.z = 0
+		bikes[riding].rotation.x = 0
+		bikes[riding].position.y = 0
 		player.position += player.global_transform.basis.x
 		riding = -1
 		speed = 0.0
+		lift = 0.0
+		rider.rotation.x = 0
 		stand()
 	elif player.position.distance_to(TALKER) < 3:
 		page = "talk"
@@ -598,7 +631,7 @@ func icon(kind, c):
 
 func button(r, s, action, main = false):
 	var down = holding(r)
-	if s in ["GAZ", "FREN", "KORNA", "BİN", "İN", "KONUŞ"]:
+	if s in ["ŞAHA", "GAZ", "FREN", "KORNA", "BİN", "İN", "KONUŞ"]:
 		var c = r.get_center()
 		var radius = min(r.size.x, r.size.y) * (0.5 if not down else 0.46)
 		ui.draw_circle(c + Vector2(0, 5), radius, Color(0, 0, 0, 0.35))
@@ -675,6 +708,94 @@ func billboard(p, angle):
 		pole.reparent(root, false)
 		pole.position = Vector3(x, 0.9, -0.05)
 
+func spawn_extras():
+	# Akan trafik
+	var colors = [Color(0.9, 0.9, 0.92), Color(0.75, 0.1, 0.1), Color(0.95, 0.75, 0.1), Color(0.1, 0.25, 0.5)]
+	for i in 6:
+		var car_node = Node3D.new()
+		add_child(car_node)
+		var parts = [[Vector3(0, 0.6, 0), Vector3(1.6, 0.55, 3.6), colors[i % 4]], [Vector3(0, 1.1, 0.2), Vector3(1.45, 0.5, 1.8), Color(0.07, 0.09, 0.14)]]
+		for x in [-0.8, 0.8]:
+			for z in [-1.2, 1.2]:
+				parts.append([Vector3(x, 0.32, z), Vector3(0.25, 0.64, 0.64), Color(0.04, 0.04, 0.04)])
+		for q in parts:
+			var piece = box(Vector3.ZERO, q[1], q[2])
+			piece.reparent(car_node, false)
+			piece.position = q[0]
+		var dir = 1.0 if i % 2 == 0 else -1.0
+		var lane = [-36, -12, 12, 36][i % 4] + dir * 1.7
+		car_node.position = Vector3(lane, 0, -55 + i * 20)
+		car_node.rotation.y = PI if dir > 0 else 0.0
+		traffic.append({"node": car_node, "dir": dir})
+	# Yerden para toplama
+	for i in 12:
+		var coin = Node3D.new()
+		add_child(coin)
+		coin.position = Vector3([-12, 12, -36, 36][i % 4], 0.8, -50 + i * 9)
+		for k in 3:
+			var note = box(Vector3.ZERO, Vector3(0.8, 0.09, 0.42), Color(0.25, 0.65, 0.3), true)
+			note.reparent(coin, false)
+			note.position = Vector3(0, k * 0.11, 0)
+			var band = box(Vector3.ZERO, Vector3(0.16, 0.095, 0.44), Color(1.0, 0.65, 0.15), true)
+			band.reparent(coin, false)
+			band.position = note.position
+		coins.append(coin)
+
+func update_world(dt):
+	for t in traffic:
+		var ahead = t.node.position + Vector3(0, 0, t.dir * 3.5)
+		if ahead.distance_to(player.position) > 2.5:
+			t.node.position.z += t.dir * dt * 7
+		if abs(t.node.position.z) > 62:
+			t.node.position.z = -62 * t.dir
+	for c in coins:
+		c.rotate_y(dt * 3)
+		if c.visible and c.position.distance_to(player.position + Vector3.UP * 0.8) < 1.6:
+			c.visible = false
+			money += 50
+			say("+50 TL buldun")
+	food = max(0.0, food - dt * 0.2)
+	water = max(0.0, water - dt * 0.3)
+	if player.position.distance_to(SPOTS[0]) < 3:
+		food = 100.0
+	if player.position.distance_to(SPOTS[1]) < 3:
+		water = 100.0
+	# Gece ve gündüz
+	var light = clamp(sin((clock - 360.0) / 1440.0 * TAU) * 1.6 + 0.3, 0.12, 1.3)
+	sun_ref.light_energy = light
+
+func set_sens(step):
+	sens = clamp(sens + step, 1, 10)
+	FileAccess.open("user://hassas.dat", FileAccess.WRITE).store_var(sens)
+
+# Para destesi çizimi
+func cash(p, k = 1.0):
+	for i in 3:
+		var r = Rect2(p + Vector2(-34, 8 - i * 14) * k, Vector2(68, 26) * k)
+		ui.draw_rect(r, Color(0.2, 0.55, 0.25))
+		ui.draw_rect(r, Color(0.07, 0.25, 0.1), false, 2.0)
+		ui.draw_rect(r.grow(-5 * k), Color(0.55, 0.82, 0.5), false, 2.0)
+	ui.draw_rect(Rect2(p + Vector2(-9, -20) * k, Vector2(18, 54) * k), Color(1.0, 0.65, 0.15))
+
+func gauge(p, kind, value):
+	ui.draw_rect(Rect2(p, Vector2(62, 62)), Color(0.05, 0.07, 0.1, 0.8))
+	var h = 62.0 * value / 100.0
+	ui.draw_rect(Rect2(p + Vector2(0, 62 - h), Vector2(62, h)), Color(0.3, 0.68, 0.32) if value > 25 else Color(0.8, 0.2, 0.15))
+	ui.draw_rect(Rect2(p, Vector2(62, 62)), Color(1, 1, 1, 0.6), false, 3.0)
+	var c = p + Vector2(31, 31)
+	var w = Color.WHITE
+	if kind == 0:
+		ui.draw_circle(c + Vector2(-8, -5), 10, w)
+		ui.draw_circle(c + Vector2(8, -5), 10, w)
+		ui.draw_colored_polygon(PackedVector2Array([c + Vector2(-17, -1), c + Vector2(17, -1), c + Vector2(0, 18)]), w)
+	elif kind == 1:
+		ui.draw_line(c + Vector2(-13, -16), c + Vector2(13, 16), w, 6)
+		ui.draw_line(c + Vector2(13, -16), c + Vector2(-13, 16), w, 6)
+		ui.draw_circle(c + Vector2(13, -14), 7, w)
+	else:
+		ui.draw_circle(c + Vector2(0, 6), 12, w)
+		ui.draw_colored_polygon(PackedVector2Array([c + Vector2(-11, 1), c + Vector2(0, -18), c + Vector2(11, 1)]), w)
+
 func draw_ui():
 	buttons.clear()
 	if page == "menu":
@@ -691,7 +812,8 @@ func draw_ui():
 		panel(Rect2(1170, 28, 400, 206), Color(0.04, 0.06, 0.09, 0.92), Color(1, 1, 1, 0.18))
 		center_text(Vector2(1370, 70), "GÜN %d" % day, 48, Color.WHITE)
 		panel(Rect2(1200, 108, 340, 68), Color(0.95, 0.9, 0.78), Color(0.6, 0.45, 0.2))
-		center_text(Vector2(1370, 142), "%d TL" % money, 42, Color(0.55, 0.95, 0.45))
+		cash(Vector2(1248, 142), 0.8)
+		center_text(Vector2(1400, 142), "%d TL" % money, 40, Color(0.55, 0.95, 0.45))
 		center_text(Vector2(1370, 204), "Motor: " + BIKES[selected].name, 24, Color(1.0, 0.65, 0.55))
 		panel(Rect2(1170, 254, 400, 150), Color(0.04, 0.06, 0.09, 0.92), Color(0.82, 0.09, 0.1))
 		center_text(Vector2(1370, 298), "GÜNÜN İŞİ", 30, Color(0.95, 0.72, 0.15))
@@ -717,9 +839,13 @@ func draw_ui():
 		button(Rect2(40, 30, 200, 80), "GERİ", go.bind("menu"))
 		button(Rect2(500, 220, 600, 110), "SES: " + ("AÇIK" if sound else "KAPALI"), toggle_sound)
 		button(Rect2(500, 370, 600, 110), "KAMERA: " + ("UZAK" if far_cam else "YAKIN"), toggle_cam)
+		center_text(Vector2(800, 570), "Kamera hassasiyeti: %d" % sens, 40, Color.WHITE)
+		button(Rect2(350, 525, 140, 95), "-", set_sens.bind(-1))
+		button(Rect2(1110, 525, 140, 95), "+", set_sens.bind(1))
 	elif page == "garage":
 		ui.draw_rect(Rect2(0, 0, 1600, 720), Color(0.05, 0.09, 0.12))
 		button(Rect2(40, 30, 200, 80), "GERİ", go.bind("menu"))
+		cash(Vector2(1190, 70))
 		text(1250, 85, "%d TL" % money, 40)
 		for i in 3:
 			var px = 100 + i * 480
@@ -747,7 +873,12 @@ func draw_ui():
 		dot(player.position, Color.RED)
 		text(30, 270, "Görev: " + PLACES[job % 4], 30, Color.BLACK)
 		center_text(Vector2(1420, 50), "%02d:%02d   Gün %d" % [int(clock) / 60, int(clock) % 60, day], 32, Color.WHITE)
-		center_text(Vector2(1420, 100), "%d TL" % money, 48, Color(0.55, 0.95, 0.45))
+		panel(Rect2(1240, 74, 330, 76), Color(0.95, 0.9, 0.78, 0.95), Color(0.6, 0.45, 0.2))
+		cash(Vector2(1295, 112), 0.9)
+		center_text(Vector2(1450, 112), "%d TL" % money, 40, Color(0.55, 0.95, 0.45))
+		gauge(Vector2(250, 30), 0, 100.0)
+		gauge(Vector2(322, 30), 1, food)
+		gauge(Vector2(394, 30), 2, water)
 		if riding >= 0:
 			var dial = Vector2(800, 620)
 			ui.draw_circle(dial, 80, Color(0, 0, 0, 0.55))
@@ -768,6 +899,7 @@ func draw_ui():
 			button(GAS, "GAZ", Callable(self, "nothing"), true)
 			button(BRAKE, "FREN", Callable(self, "nothing"))
 			button(Rect2(1180, 440, 170, 100), "KORNA", horn.play)
+			button(WHEELIE, "ŞAHA", nothing)
 
 func set_neon(i):
 	if i != neon and i > 0:
