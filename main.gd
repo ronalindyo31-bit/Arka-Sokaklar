@@ -35,11 +35,19 @@ var stick = Vector2.ZERO
 var ui: Control
 var horn: AudioStreamPlayer
 var cover: Texture2D
+const NEONS = [["YOK", Color.BLACK], ["KIRMIZI", Color(1, 0.1, 0.1)], ["MAVİ", Color(0.1, 0.45, 1)], ["YEŞİL", Color(0.1, 1, 0.35)], ["MOR", Color(0.75, 0.2, 1)]]
+var neon = 0
+var neon_light: OmniLight3D
+var sound = true
+var far_cam = false
+var horn_pitch = 1.0
+var confirm_new = false
 var mats = {}
 var cars = []
 var people = []
 var look_id = -1
 var yaw = 0.0
+var shots = []
 
 func _ready():
 	var sky_mat = ProceduralSkyMaterial.new()
@@ -97,7 +105,14 @@ func _ready():
 	ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.draw.connect(draw_ui)
 	layer.add_child(ui)
+	neon_light = OmniLight3D.new()
+	neon_light.omni_range = 3.0
+	neon_light.light_energy = 4.0
+	add_child(neon_light)
 	load_game()
+	make_shots()
+	billboard(Vector3(0, 0, -8.3), 0.0)
+	billboard(Vector3(-8.3, 0, 3), PI / 2)
 
 func mat(c, glow = false):
 	var key = [c, glow]
@@ -109,6 +124,26 @@ func mat(c, glow = false):
 			m.emission = c
 		mats[key] = m
 	return mats[key]
+
+# Asfalt ve beton için pürüzlü doku
+func grain(c, rough):
+	var noise = FastNoiseLite.new()
+	noise.frequency = 0.08
+	var ramp = Gradient.new()
+	ramp.set_color(0, Color(0.65, 0.65, 0.65))
+	ramp.set_color(1, Color(1.15, 1.15, 1.15))
+	var tex = NoiseTexture2D.new()
+	tex.noise = noise
+	tex.seamless = true
+	tex.color_ramp = ramp
+	var m = StandardMaterial3D.new()
+	m.albedo_color = c
+	m.albedo_texture = tex
+	m.roughness = rough
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3.ONE * 0.12
+	return m
 
 func shape(mesh, p, m):
 	var n = MeshInstance3D.new()
@@ -233,7 +268,9 @@ func kit(path, p, size, turn = 0.0):
 	return true
 
 func build_city():
-	box(Vector3(0, -0.55, 0), Vector3(150, 1, 150), Color(0.42, 0.38, 0.36))
+	var asphalt = grain(Color(0.17, 0.16, 0.19), 0.45)
+	var paving = grain(Color(0.6, 0.55, 0.52), 0.9)
+	box(Vector3(0, -0.55, 0), Vector3(150, 1, 150), Color.WHITE).material_override = grain(Color(0.42, 0.38, 0.36), 1.0)
 	var dash = BoxMesh.new()
 	dash.size = Vector3(0.18, 0.02, 2.0)
 	var mm = MultiMesh.new()
@@ -242,8 +279,8 @@ func build_city():
 	mm.instance_count = 176
 	var n = 0
 	for line in [-36, -12, 12, 36]:
-		box(Vector3(line, -0.05, 0), Vector3(7, 0.02, 132), Color(0.17, 0.16, 0.19))
-		box(Vector3(0, -0.048, line), Vector3(132, 0.02, 7), Color(0.17, 0.16, 0.19))
+		box(Vector3(line, -0.05, 0), Vector3(7, 0.02, 132), Color(0.17, 0.16, 0.19)).material_override = asphalt
+		box(Vector3(0, -0.048, line), Vector3(132, 0.02, 7), Color(0.17, 0.16, 0.19)).material_override = asphalt
 		for i in 22:
 			var at = -63 + i * 6
 			mm.set_instance_transform(n, Transform3D(Basis(), Vector3(line, -0.03, at)))
@@ -259,7 +296,7 @@ func build_city():
 	for x in range(-2, 3):
 		for z in range(-2, 3):
 			var p = Vector3(x * 24, 0, z * 24)
-			box(p + Vector3(0, -0.04, 0), Vector3(16, 0.04, 16), Color(0.6, 0.55, 0.52))
+			box(p + Vector3(0, -0.04, 0), Vector3(16, 0.04, 16), Color(0.6, 0.55, 0.52)).material_override = paving
 			if x == 0 and z == 0:
 				continue
 			var h = 6 + 3 * (abs(x * 3 + z * 2) % 3)
@@ -348,7 +385,7 @@ func make_horn():
 
 func save_game():
 	var f = FileAccess.open("user://kayit.dat", FileAccess.WRITE)
-	f.store_var([money, day, job, owned, selected])
+	f.store_var([money, day, job, owned, selected, neon])
 
 func load_game():
 	if FileAccess.file_exists("user://kayit.dat"):
@@ -358,6 +395,8 @@ func load_game():
 		job = d[2]
 		owned = d[3]
 		selected = d[4]
+		if d.size() > 5:
+			neon = d[5]
 
 func say(t):
 	msg = t
@@ -400,6 +439,9 @@ func holding(r):
 	return false
 
 func _process(dt):
+	neon_light.visible = neon > 0
+	neon_light.light_color = NEONS[neon][1]
+	neon_light.position = bikes[selected].position + Vector3.UP * 0.25
 	marker.position = SPOTS[job % 4] + Vector3.UP * 0.05
 	if page == "game":
 		play(dt)
@@ -413,8 +455,14 @@ func _process(dt):
 			p.dir *= -1.0
 		n.rotation.y = PI if p.dir > 0 else 0.0
 		walk(n, 0.8)
-	cam.position = cam.position.lerp(player.position + back * 5.0 + Vector3.UP * 2.8, min(1.0, dt * 6))
-	cam.look_at(player.position + Vector3.UP * 1.2)
+	if page == "game" or page == "talk":
+		cam.position = cam.position.lerp(player.position + back * 5.0 + Vector3.UP * 2.8 + (back * 3.0 + Vector3.UP * 1.5 if far_cam else Vector3.ZERO), min(1.0, dt * 6))
+		cam.look_at(player.position + Vector3.UP * 1.2)
+	else:
+		# Menüde mahallenin üstünde yavaşça dönen kamera
+		var turn = Time.get_ticks_msec() * 0.00006
+		cam.position = Vector3(sin(turn) * 30, 14, cos(turn) * 30)
+		cam.look_at(Vector3(0, 2, 0))
 	ui.queue_redraw()
 
 func play(dt):
@@ -489,6 +537,7 @@ func act():
 			pose(rider, "forearm_" + s, -17)
 
 func go(p):
+	confirm_new = false
 	page = p
 	stick = Vector2.ZERO
 	stick_id = -1
@@ -521,30 +570,165 @@ func answer(n):
 func text(x, y, s, size = 32, color = Color.WHITE):
 	ui.draw_string(ThemeDB.fallback_font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
+func center_text(c, s, size, color):
+	var f = ThemeDB.fallback_font
+	var w = f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	ui.draw_string_outline(f, c + Vector2(-w / 2, size * 0.35), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 6, Color(0, 0, 0, 0.8))
+	ui.draw_string(f, c + Vector2(-w / 2, size * 0.35), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+
+func icon(kind, c):
+	var white = Color.WHITE
+	if kind == "GAZ":
+		for dy in [-22, 4]:
+			ui.draw_polyline(PackedVector2Array([c + Vector2(-26, dy + 18), c + Vector2(0, dy - 4), c + Vector2(26, dy + 18)]), white, 10, true)
+	elif kind == "FREN":
+		ui.draw_arc(c, 26, 0, TAU, 32, white, 7, true)
+		ui.draw_rect(Rect2(c - Vector2(10, 10), Vector2(20, 20)), white)
+	elif kind == "KORNA":
+		ui.draw_colored_polygon(PackedVector2Array([c + Vector2(-24, -8), c + Vector2(-8, -8), c + Vector2(10, -24), c + Vector2(10, 24), c + Vector2(-8, 8), c + Vector2(-24, 8)]), white)
+		ui.draw_arc(c + Vector2(10, 0), 18, -0.8, 0.8, 12, white, 5, true)
+	elif kind == "KONUŞ":
+		ui.draw_circle(c + Vector2(0, -4), 24, white)
+		ui.draw_colored_polygon(PackedVector2Array([c + Vector2(-20, 6), c + Vector2(-26, 28), c + Vector2(0, 18)]), white)
+	else:
+		for x in [-22, 22]:
+			ui.draw_arc(c + Vector2(x, 12), 14, 0, TAU, 20, white, 6, true)
+		ui.draw_polyline(PackedVector2Array([c + Vector2(-22, 12), c + Vector2(-6, -8), c + Vector2(14, -8), c + Vector2(22, 12)]), white, 7, true)
+		ui.draw_line(c + Vector2(14, -8), c + Vector2(8, -22), white, 6, true)
+
 func button(r, s, action, main = false):
-	ui.draw_rect(r, Color(0.95, 0.72, 0.15) if main else Color(0.07, 0.09, 0.12, 0.85))
-	text(r.position.x + 20, r.get_center().y + 11, s, 30, Color.BLACK if main else Color.WHITE)
+	var down = holding(r)
+	if s in ["GAZ", "FREN", "KORNA", "BİN", "İN", "KONUŞ"]:
+		var c = r.get_center()
+		var radius = min(r.size.x, r.size.y) * (0.5 if not down else 0.46)
+		ui.draw_circle(c + Vector2(0, 5), radius, Color(0, 0, 0, 0.35))
+		ui.draw_circle(c, radius, Color(0.04, 0.05, 0.08, 0.6 if not down else 0.85))
+		ui.draw_arc(c, radius, 0, TAU, 48, Color(0.95, 0.72, 0.15) if main else Color(1, 1, 1, 0.75), 4, true)
+		icon(s, c)
+		center_text(c + Vector2(0, radius + 16), s, 22, Color.WHITE)
+	else:
+		var box_style = StyleBoxFlat.new()
+		box_style.bg_color = Color(0.95, 0.68, 0.12) if main else Color(0.06, 0.08, 0.12, 0.82)
+		box_style.set_corner_radius_all(16)
+		box_style.set_border_width_all(2)
+		box_style.border_color = Color(1, 1, 1, 0.35)
+		box_style.shadow_size = 8
+		box_style.shadow_color = Color(0, 0, 0, 0.4)
+		ui.draw_style_box(box_style, r)
+		center_text(r.get_center(), s, 30, Color.WHITE)
 	buttons.append([r, action])
+
+func panel(r, color, border):
+	var st = StyleBoxFlat.new()
+	st.bg_color = color
+	st.set_corner_radius_all(18)
+	st.set_border_width_all(4)
+	st.border_color = border
+	st.shadow_size = 12
+	st.shadow_color = Color(0, 0, 0, 0.45)
+	ui.draw_style_box(st, r)
+
+# Motorların garaj ve menü için 3D görselleri
+func make_shots():
+	for i in 3:
+		var vp = SubViewport.new()
+		vp.size = Vector2i(400, 260)
+		vp.own_world_3d = true
+		vp.transparent_bg = true
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		add_child(vp)
+		var holder = Node3D.new()
+		vp.add_child(holder)
+		var m = model(BIKES[i].file, holder)
+		m.position.y = 0.31
+		var light = DirectionalLight3D.new()
+		light.rotation_degrees = Vector3(-35, 60, 0)
+		light.light_energy = 1.6
+		vp.add_child(light)
+		var c = Camera3D.new()
+		c.fov = 40
+		vp.add_child(c)
+		c.position = Vector3(2.7, 1.2, -1.1)
+		c.look_at(Vector3(0, 0.55, 0))
+		c.current = true
+		shots.append(vp.get_texture())
+
+func billboard(p, angle):
+	if not cover:
+		return
+	var root = Node3D.new()
+	add_child(root)
+	root.position = p
+	root.rotation.y = angle
+	var quad = QuadMesh.new()
+	quad.size = Vector2(4.5, 4.5)
+	var m = StandardMaterial3D.new()
+	m.albedo_texture = cover
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var pic = MeshInstance3D.new()
+	pic.mesh = quad
+	pic.material_override = m
+	pic.position.y = 4.0
+	root.add_child(pic)
+	for x in [-1.8, 1.8]:
+		var pole = box(Vector3.ZERO, Vector3(0.18, 1.8, 0.18), Color(0.1, 0.1, 0.12))
+		pole.reparent(root, false)
+		pole.position = Vector3(x, 0.9, -0.05)
 
 func draw_ui():
 	buttons.clear()
 	if page == "menu":
-		if cover:
-			ui.draw_texture_rect(cover, Rect2(820, 30, 660, 660), false)
-		text(80, 120, "ARKA SOKAK 3D", 70)
-		button(Rect2(150, 200, 450, 120), "DEVAM ET", go.bind("game"), true)
-		button(Rect2(150, 350, 450, 90), "GARAJ", go.bind("garage"))
-		text(150, 520, "Gün %d    %d TL" % [day, money], 36)
+		ui.draw_polygon(PackedVector2Array([Vector2(0, 0), Vector2(800, 0), Vector2(800, 720), Vector2(0, 720)]), PackedColorArray([Color(0, 0, 0, 0.75), Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0.75)]))
+		panel(Rect2(90, 24, 460, 186), Color(0.04, 0.04, 0.06, 0.94), Color(0.82, 0.09, 0.1))
+		center_text(Vector2(320, 68), "ARKA", 66, Color.WHITE)
+		center_text(Vector2(320, 134), "SOKAK 3D", 70, Color(0.93, 0.12, 0.12))
+		center_text(Vector2(320, 186), "mahallenin hikâyesi", 24, Color(0.95, 0.8, 0.45))
+		button(Rect2(90, 234, 460, 140), "DEVAM ET", go.bind("game"), true)
+		button(Rect2(90, 396, 220, 96), "GARAJ", go.bind("garage"))
+		button(Rect2(330, 396, 220, 96), "MODİFİYE", go.bind("mod"))
+		button(Rect2(90, 512, 220, 96), "EMİN MİSİN?" if confirm_new else "YENİ OYUN", new_game)
+		button(Rect2(330, 512, 220, 96), "AYARLAR", go.bind("settings"))
+		panel(Rect2(1170, 28, 400, 206), Color(0.04, 0.06, 0.09, 0.92), Color(1, 1, 1, 0.18))
+		center_text(Vector2(1370, 70), "GÜN %d" % day, 48, Color.WHITE)
+		panel(Rect2(1200, 108, 340, 68), Color(0.95, 0.9, 0.78), Color(0.6, 0.45, 0.2))
+		center_text(Vector2(1370, 142), "%d TL" % money, 42, Color(0.55, 0.95, 0.45))
+		center_text(Vector2(1370, 204), "Motor: " + BIKES[selected].name, 24, Color(1.0, 0.65, 0.55))
+		panel(Rect2(1170, 254, 400, 150), Color(0.04, 0.06, 0.09, 0.92), Color(0.82, 0.09, 0.1))
+		center_text(Vector2(1370, 298), "GÜNÜN İŞİ", 30, Color(0.95, 0.72, 0.15))
+		center_text(Vector2(1370, 358), PLACES[job % 4] + "  •  +250 TL", 30, Color.WHITE)
+		panel(Rect2(1170, 424, 400, 270), Color(0.04, 0.06, 0.09, 0.92), Color(0.95, 0.72, 0.15))
+		ui.draw_texture_rect(shots[selected], Rect2(1170, 429, 400, 260), false)
+	elif page == "mod":
+		ui.draw_rect(Rect2(0, 0, 1600, 720), Color(0.05, 0.09, 0.12, 0.92))
+		button(Rect2(40, 30, 200, 80), "GERİ", go.bind("menu"))
+		text(1250, 85, "%d TL" % money, 40)
+		text(150, 210, "Neon altı (500 TL)", 40)
+		for i in 5:
+			button(Rect2(150 + i * 265, 240, 240, 100), NEONS[i][0], set_neon.bind(i), neon == i)
+		text(150, 450, "Korna", 40)
+		var horns = [["KALIN", 0.7], ["NORMAL", 1.0], ["CIRTLAK", 1.5]]
+		for i in 3:
+			button(Rect2(150 + i * 440, 480, 400, 100), horns[i][0], set_horn.bind(horns[i][1]), horn_pitch == horns[i][1])
+		if msg_time > 0:
+			text(600, 660, msg, 34, Color.YELLOW)
+			msg_time -= get_process_delta_time()
+	elif page == "settings":
+		ui.draw_rect(Rect2(0, 0, 1600, 720), Color(0.05, 0.09, 0.12, 0.92))
+		button(Rect2(40, 30, 200, 80), "GERİ", go.bind("menu"))
+		button(Rect2(500, 220, 600, 110), "SES: " + ("AÇIK" if sound else "KAPALI"), toggle_sound)
+		button(Rect2(500, 370, 600, 110), "KAMERA: " + ("UZAK" if far_cam else "YAKIN"), toggle_cam)
 	elif page == "garage":
 		ui.draw_rect(Rect2(0, 0, 1600, 720), Color(0.05, 0.09, 0.12))
 		button(Rect2(40, 30, 200, 80), "GERİ", go.bind("menu"))
 		text(1250, 85, "%d TL" % money, 40)
 		for i in 3:
 			var px = 100 + i * 480
-			text(px + 40, 300, BIKES[i].name, 44)
-			text(px + 40, 360, "Hız %d km/sa" % int(BIKES[i].speed * 4.5), 30)
+			panel(Rect2(px + 10, 130, 420, 510), Color(0.1, 0.12, 0.16), Color(0.95, 0.72, 0.15) if selected == i else Color(1, 1, 1, 0.15))
+			ui.draw_texture_rect(shots[i], Rect2(px + 20, 140, 400, 260), false)
+			text(px + 40, 430, BIKES[i].name, 44)
+			text(px + 40, 478, "Hız %d km/sa" % int(BIKES[i].speed * 4.5), 30)
 			var label = "KULLANIMDA" if selected == i else ("SEÇ" if i in owned else "%d TL" % BIKES[i].price)
-			button(Rect2(px + 40, 420, 360, 100), label, buy.bind(i), selected != i)
+			button(Rect2(px + 40, 510, 360, 100), label, buy.bind(i), selected != i)
 		if msg_time > 0:
 			text(600, 650, msg, 34, Color.YELLOW)
 			msg_time -= get_process_delta_time()
@@ -562,8 +746,16 @@ func draw_ui():
 		dot(bikes[selected].position, Color.CYAN)
 		dot(player.position, Color.RED)
 		text(30, 270, "Görev: " + PLACES[job % 4], 30, Color.BLACK)
-		text(1220, 60, "Gün %d  %02d:%02d" % [day, int(clock) / 60, int(clock) % 60], 36, Color.BLACK)
-		text(1220, 115, "%d TL" % money, 46, Color(0.1, 0.35, 0.1))
+		center_text(Vector2(1420, 50), "%02d:%02d   Gün %d" % [int(clock) / 60, int(clock) % 60, day], 32, Color.WHITE)
+		center_text(Vector2(1420, 100), "%d TL" % money, 48, Color(0.55, 0.95, 0.45))
+		if riding >= 0:
+			var dial = Vector2(800, 620)
+			ui.draw_circle(dial, 80, Color(0, 0, 0, 0.55))
+			ui.draw_arc(dial, 68, PI * 0.75, PI * 2.25, 48, Color(1, 1, 1, 0.25), 8, true)
+			var part = clamp(abs(speed) / 26.0, 0.0, 1.0)
+			ui.draw_arc(dial, 68, PI * 0.75, PI * (0.75 + 1.5 * part), 48, Color(0.95, 0.72, 0.15), 8, true)
+			center_text(dial, str(int(abs(speed) * 4.5)), 46, Color.WHITE)
+			center_text(dial + Vector2(0, 40), "km/sa", 18, Color.WHITE)
 		if msg_time > 0:
 			text(420, 170, msg, 34, Color.BLACK)
 		button(Rect2(700, 20, 200, 70), "MENÜ", go.bind("menu"))
@@ -576,6 +768,34 @@ func draw_ui():
 			button(GAS, "GAZ", Callable(self, "nothing"), true)
 			button(BRAKE, "FREN", Callable(self, "nothing"))
 			button(Rect2(1180, 440, 170, 100), "KORNA", horn.play)
+
+func set_neon(i):
+	if i != neon and i > 0:
+		if money < 500:
+			say("Paran yetmiyor")
+			return
+		money -= 500
+	neon = i
+	save_game()
+
+func set_horn(p):
+	horn_pitch = p
+	horn.pitch_scale = p
+	horn.play()
+
+func toggle_sound():
+	sound = not sound
+	AudioServer.set_bus_mute(0, not sound)
+
+func toggle_cam():
+	far_cam = not far_cam
+
+func new_game():
+	if not confirm_new:
+		confirm_new = true
+		return
+	DirAccess.remove_absolute("user://kayit.dat")
+	get_tree().reload_current_scene()
 
 func dot(p, c):
 	ui.draw_rect(Rect2(125 + p.x * 1.4, 125 + p.z * 1.4, 10, 10), c)
