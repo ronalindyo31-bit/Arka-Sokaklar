@@ -1,9 +1,11 @@
+
 extends Node3D
 
 const BIKES = [
 	{"name": "Mahalle 125", "price": 0, "speed": 14.0, "file": "bike_cg125"},
 	{"name": "Gece 250", "price": 8000, "speed": 19.0, "file": "bike_naked_black"},
-	{"name": "Duman 400", "price": 20000, "speed": 25.0, "file": "bike_naked_grey"}]
+	{"name": "Duman 400", "price": 20000, "speed": 25.0, "file": "bike_naked_grey"},
+	{"name": "Beyaz Sedan", "price": 0, "speed": 22.0, "file": ""}]
 const PLACES = ["Bakkal", "Çay Ocağı", "Berber", "Tamirci"]
 const SPOTS = [Vector3(-24, 0, 15), Vector3(24, 0, 15), Vector3(-24, 0, -15), Vector3(24, 0, -15)]
 const TALKER = Vector3(7, 0, -9)
@@ -28,6 +30,32 @@ var lift = 0.0
 var sun_ref: DirectionalLight3D
 var traffic = []
 var coins = []
+var inside = -1
+var first_person = false
+var racon = 0
+const ROOMS = [Vector3(300, 0, 0), Vector3(300, 0, 40), Vector3(300, 0, 80), Vector3(300, 0, 120)]
+var fuel = 100.0
+var damage = 0.0
+var debt = 0
+var quest = 0
+var active = false
+var time_left = 0.0
+var talk_who = 0
+var step_time = 0.0
+var car_index = 3
+var engine: AudioStreamPlayer
+var step_sound: AudioStreamPlayer
+const NPCS = [
+	["Tesbihli Rıfat", Vector3(7, 0, -9), "Hayırdır yeğen, işler nasıl?", ["İş var mı abi?", "Borç al / borcu öde", "Görüşürüz abi"]],
+	["Bakkal Nuri", Vector3(300, 0, -3.4), "Veresiye yok, baştan söyleyeyim.", ["Ekmek arası (30 TL)", "Çekirdek, cips, gazoz (45 TL)", "Teslimat var mı?", "Hayırlı işler"]],
+	["Berber Selim", Vector3(300, 0, 76.6), "Gel koçum, saçlar uzamış.", ["Tıraş et (100 TL)", "Mahallede ne var ne yok?", "Sonra uğrarım"]],
+	["Tamirci Usta", Vector3(300, 0, 116.6), "O motordan ses geliyor, getir bakalım.", ["Depoyu doldur (100 TL)", "Tamir et (150 TL)", "Eyvallah usta"]],
+	["Çaycı Hüsnü", Vector3(300, 0, 36.6), "Demli mi açık mı?", ["Demli çay (15 TL)", "Bir el okey (50 TL)", "Kalkayım ben"]]]
+const QUESTS = [
+	["Ekmekleri çay ocağına yetiştir", Vector3(24, 0, 12), 400, 60.0],
+	["Paketi berbere götür", Vector3(-24, 0, -12), 500, 55.0],
+	["Tamirciye parça uçur", Vector3(24, 0, -12), 600, 45.0],
+	["Camiye kadar gaz aç", Vector3(36, 0, -60), 900, 40.0]]
 var food = 100.0
 var water = 100.0
 var player: Node3D
@@ -122,6 +150,13 @@ func _ready():
 	load_game()
 	make_shots()
 	spawn_extras()
+	spawn_town()
+	if FileAccess.file_exists("user://ek.dat"):
+		var d = FileAccess.open("user://ek.dat", FileAccess.READ).get_var()
+		fuel = d[0]
+		damage = d[1]
+		debt = d[2]
+		quest = d[3]
 	if FileAccess.file_exists("user://hassas.dat"):
 		sens = FileAccess.open("user://hassas.dat", FileAccess.READ).get_var()
 	billboard(Vector3(0, 0, -8.3), 0.0)
@@ -397,6 +432,7 @@ func make_horn():
 	add_child(horn)
 
 func save_game():
+	FileAccess.open("user://ek.dat", FileAccess.WRITE).store_var([fuel, damage, debt, quest])
 	var f = FileAccess.open("user://kayit.dat", FileAccess.WRITE)
 	f.store_var([money, day, job, owned, selected, neon])
 
@@ -460,6 +496,9 @@ func _process(dt):
 	if page == "game":
 		play(dt)
 		update_world(dt)
+		update_town(dt)
+	else:
+		engine.stop()
 	if abs(speed) > 1.0 and not fingers.has(look_id):
 		yaw = lerp_angle(yaw, 0.0, min(1.0, dt * 2))
 	var back = player.global_transform.basis.z.rotated(Vector3.UP, yaw)
@@ -478,6 +517,19 @@ func _process(dt):
 		var turn = Time.get_ticks_msec() * 0.00006
 		cam.position = Vector3(sin(turn) * 30, 14, cos(turn) * 30)
 		cam.look_at(Vector3(0, 2, 0))
+	if page == "game" or page == "talk":
+		if first_person:
+			if riding < 0:
+				player.rotation.y += yaw
+				yaw = 0.0
+			var eye = player.position + Vector3.UP * (1.45 if riding == car_index else 1.65)
+			var look = (-player.global_transform.basis.z).rotated(Vector3.UP, yaw)
+			cam.position = eye + look * 0.3
+			cam.look_at(eye + look * 5.0 + Vector3.DOWN * pitch * 4.0)
+		elif inside >= 0:
+			cam.position = ROOMS[inside] + Vector3(0, 4.8, 6.8)
+			cam.look_at(player.position + Vector3.UP * 0.6)
+	rider.visible = riding != car_index and not (first_person and page != "menu")
 	ui.queue_redraw()
 
 func play(dt):
@@ -511,15 +563,25 @@ func play(dt):
 	for c in cars:
 		if abs(next.x - c.x) < 1.3 and abs(next.z - c.z) < 2.5:
 			hit = true
+	if inside >= 0:
+		var spot = next - ROOMS[inside]
+		hit = abs(spot.x) > 4.3 or spot.z > 4.6 or spot.z < -2.0
+	if riding >= 0:
+		fuel = max(0.0, fuel - abs(speed) * dt * 0.06)
+		if fuel <= 0 or damage >= 100:
+			speed = min(speed, 3.0)
 	if hit:
+		if riding >= 0 and speed > 8:
+			damage = min(100.0, damage + speed)
+			say("Çarptın! Tamirciye uğra")
 		speed = 0.0
 	else:
 		player.position = next
 	if riding >= 0:
 		bikes[riding].position = player.position
-		bikes[riding].rotation = Vector3(0, player.rotation.y, -x * speed * 0.015)
+		bikes[riding].rotation = Vector3(0, player.rotation.y, -x * speed * (0.015 if riding < car_index else 0.002))
 		# Şaha kaldırma: arka teker ekseni etrafında döndür
-		var up = holding(WHEELIE) and speed > 4
+		var up = holding(WHEELIE) and speed > 4 and riding < car_index
 		lift = move_toward(lift, 0.6 if up else 0.0, dt * 2)
 		var axle = Vector3(0, 0.31, 0.62)
 		var turn = Basis(Vector3.RIGHT, lift)
@@ -540,6 +602,13 @@ func play(dt):
 		save_game()
 
 func act():
+	if riding < 0 and player.position.distance_to(bikes[car_index].position) < 3:
+		riding = car_index
+		speed = 0.0
+		player.position = bikes[car_index].position
+		player.rotation.y = bikes[car_index].rotation.y
+		rider.visible = false
+		return
 	if riding >= 0:
 		if speed > 2:
 			say("Önce yavaşla")
@@ -549,11 +618,13 @@ func act():
 		bikes[riding].position.y = 0
 		player.position += player.global_transform.basis.x
 		riding = -1
+		rider.visible = true
 		speed = 0.0
 		lift = 0.0
 		rider.rotation.x = 0
 		stand()
-	elif player.position.distance_to(TALKER) < 3:
+	elif near_npc() >= 0:
+		talk_who = near_npc()
 		page = "talk"
 	elif player.position.distance_to(bikes[selected].position) > 3:
 		say("Kendi motorunun yanına git: " + BIKES[selected].name)
@@ -589,15 +660,67 @@ func buy(i):
 		say("Paran yetmiyor")
 	save_game()
 
+func near_npc():
+	for i in NPCS.size():
+		if player.position.distance_to(NPCS[i][1]) < 3:
+			return i
+	return -1
+
+func pay(cost):
+	if money < cost:
+		say("Paran yetmiyor")
+		return false
+	money -= cost
+	return true
+
+func start_quest():
+	active = true
+	time_left = QUESTS[quest % 4][3]
+	say(QUESTS[quest % 4][0])
+
 func answer(n):
 	if n == 0:
-		say("Sarı işarete git: " + PLACES[job % 4])
+		if talk_who == 0:
+			start_quest()
+		elif talk_who == 1 and pay(30):
+			food = 100.0
+			say("Afiyet olsun")
+		elif talk_who == 2 and pay(100):
+			say("Jilet gibi oldun!")
+		elif talk_who == 4 and pay(15):
+			water = 100.0
+			say("Tavşan kanı, afiyet olsun")
+		elif talk_who == 3 and pay(100):
+			fuel = 100.0
+			say("Depo full")
 	elif n == 1:
-		if money >= 50:
-			money -= 50
-			say("Çaylar içildi")
-		else:
-			say("Cepte para yok")
+		if talk_who == 0:
+			if debt == 0:
+				money += 500
+				debt = 600
+				say("Al 500, 600 getirirsin")
+			elif pay(debt):
+				debt = 0
+				say("Aferin, sözünün erisin")
+		elif talk_who == 1:
+			if pay(45):
+				food = 100.0
+				water = 100.0
+				say("Çit çit... keyfin yerine geldi")
+		elif talk_who == 4:
+			if pay(50):
+				if randf() < 0.45:
+					money += 120
+					say("Okey attın! +120 TL")
+				else:
+					say("Masa gitti, hesap sende")
+		elif talk_who == 2:
+			say("Rıfat abi adam arıyormuş, meydanda oturuyor")
+		elif talk_who == 3 and pay(150):
+			damage = 0.0
+			say("Sıfır gibi oldu")
+	elif n == 2 and talk_who == 1:
+		start_quest()
 	go("game")
 
 func text(x, y, s, size = 32, color = Color.WHITE):
@@ -796,6 +919,186 @@ func gauge(p, kind, value):
 		ui.draw_circle(c + Vector2(0, 6), 12, w)
 		ui.draw_colored_polygon(PackedVector2Array([c + Vector2(-11, 1), c + Vector2(0, -18), c + Vector2(11, 1)]), w)
 
+func loop_sound(samples, period, volume):
+	var data = PackedByteArray()
+	for i in samples:
+		data.append(int((float(i % period) / period - 0.5) * volume) + randi_range(-6, 6))
+	var wav = AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = 22050
+	wav.data = data
+	var p = AudioStreamPlayer.new()
+	p.stream = wav
+	p.volume_db = -10
+	add_child(p)
+	return p
+
+func spawn_town():
+	# Kapaktaki gibi basık beyaz sedan
+	var sedan = Node3D.new()
+	add_child(sedan)
+	var white = Color(0.93, 0.93, 0.95)
+	var black = Color(0.05, 0.05, 0.07)
+	var parts = [[Vector3(0, 0.52, 0), Vector3(1.75, 0.45, 4.1), white], [Vector3(0, 0.98, 0.3), Vector3(1.6, 0.48, 1.9), black], [Vector3(0, 1.25, 0.3), Vector3(1.55, 0.08, 1.55), white], [Vector3(0, 0.34, 0), Vector3(1.8, 0.14, 4.15), black], [Vector3(0, 0.55, -2.07), Vector3(0.7, 0.2, 0.04), black], [Vector3(0, 0.38, -2.09), Vector3(0.55, 0.14, 0.04), white]]
+	for x in [-0.62, 0.62]:
+		parts.append([Vector3(x, 0.56, -2.07), Vector3(0.38, 0.18, 0.04), Color(0.75, 0.9, 1.0)])
+		parts.append([Vector3(x, 0.56, 2.07), Vector3(0.38, 0.18, 0.04), Color(0.9, 0.1, 0.05)])
+	for q in parts:
+		var piece = box(Vector3.ZERO, q[1], q[2])
+		piece.reparent(sedan, false)
+		piece.position = q[0]
+	for x in [-0.86, 0.86]:
+		for z in [-1.35, 1.35]:
+			for ring in [[0.34, 0.26, black], [0.2, 0.28, Color(0.7, 0.72, 0.75)]]:
+				var w = cyl(Vector3.ZERO, ring[0], ring[0], ring[1], ring[2])
+				w.reparent(sedan, false)
+				w.position = Vector3(x, 0.34, z)
+				w.rotation.z = PI / 2
+	sedan.position = Vector3(5, 0, 2)
+	car_index = bikes.size()
+	bikes.append(sedan)
+	# Esnaf
+	for i in range(1, NPCS.size()):
+		var n = model("rider", self)
+		pose_stand(n)
+		n.position = NPCS[i][1] + Vector3.UP * 0.75
+		label(NPCS[i][1] + Vector3.UP * 2.3, 0.0, NPCS[i][0])
+	if kit("cars/sedan-sports", Vector3.ZERO, Vector3(0, 0, 4.2), PI):
+		var model_car = get_child(get_child_count() - 1)
+		for c in sedan.get_children():
+			c.queue_free()
+		model_car.reparent(sedan, false)
+	build_rooms()
+	engine = loop_sound(2205, 245, 70)
+	engine.stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	engine.stream.loop_end = 2205
+	step_sound = loop_sound(700, 180, 40)
+
+func update_town(dt):
+	if riding >= 0:
+		engine.pitch_scale = 0.7 + abs(speed) / 12.0
+		if not engine.playing:
+			engine.play()
+	else:
+		engine.stop()
+		step_time -= dt
+		if abs(speed) > 1 and step_time <= 0:
+			step_sound.play()
+			step_time = 0.36
+	if active:
+		var q = QUESTS[quest % 4]
+		time_left -= dt
+		marker.position = q[1] + Vector3.UP * 0.08
+		if player.position.distance_to(q[1]) < 4:
+			money += q[2]
+			say("Görev tamam, +%d TL" % q[2])
+			quest += 1
+			active = false
+			save_game()
+		elif time_left <= 0:
+			active = false
+			say("Süre bitti, tekrar dene")
+
+func near_door():
+	for i in ROOMS.size():
+		if player.position.distance_to(SPOTS[i]) < 3.5:
+			return i
+	return -1
+
+func door():
+	if inside >= 0:
+		player.position = SPOTS[inside]
+		inside = -1
+	else:
+		inside = near_door()
+		if inside < 0:
+			return
+		player.position = ROOMS[inside] + Vector3(0, 0, 3.5)
+		player.rotation.y = 0.0
+	yaw = 0.0
+	speed = 0.0
+	cam.position = player.position + Vector3(0, 4.8, 3.3)
+
+func switch_view():
+	first_person = not first_person
+	yaw = 0.0
+	pitch = 0.0
+
+func tesbih():
+	racon += 1
+	step_sound.play()
+	say("Tesbih şak şak... Racon: %d" % racon)
+
+# Dükkân içleri
+func goods(o, x, z, width, colors):
+	for level in 3:
+		box(o + Vector3(x, 0.6 + level * 0.75, z), Vector3(width, 0.08, 0.7), Color(0.4, 0.25, 0.14))
+		var count = int(width / 0.45)
+		for i in count:
+			var h = 0.3 + 0.12 * ((i + level) % 3)
+			box(o + Vector3(x - width / 2 + 0.25 + i * 0.45, 0.64 + level * 0.75 + h / 2, z), Vector3(0.3, h, 0.35), colors[(i + level * 2) % colors.size()])
+
+func build_rooms():
+	var names = ["NURİ BAKKALİYE", "HÜSNÜ ÇAY OCAĞI", "BERBER SELİM", "USTA OTO MOTOR"]
+	var walls_color = [Color(0.85, 0.75, 0.55), Color(0.45, 0.6, 0.45), Color(0.6, 0.72, 0.8), Color(0.45, 0.45, 0.48)]
+	var snacks = [Color(0.85, 0.1, 0.1), Color(1.0, 0.75, 0.05), Color(0.1, 0.35, 0.8), Color(0.15, 0.6, 0.25), Color(0.95, 0.45, 0.05), Color(0.55, 0.15, 0.6)]
+	var wood = Color(0.45, 0.28, 0.15)
+	for r in 4:
+		var o = ROOMS[r]
+		box(o + Vector3(0, -0.06, 0), Vector3(10, 0.1, 10), Color(0.55, 0.5, 0.45))
+		box(o + Vector3(0, 1.6, -5), Vector3(10, 3.2, 0.2), walls_color[r])
+		for side in [-5, 5]:
+			box(o + Vector3(side, 1.6, 0), Vector3(0.2, 3.2, 10), walls_color[r].darkened(0.15))
+		label(o + Vector3(0, 2.85, -4.85), 0.0, names[r])
+		var lamp = OmniLight3D.new()
+		lamp.position = o + Vector3(0, 3.0, 0)
+		lamp.omni_range = 9.0
+		lamp.light_color = Color(1.0, 0.85, 0.65)
+		add_child(lamp)
+		box(o + Vector3(0, 0.5, -2.6), Vector3(3.6, 1.0, 0.6), wood)
+	# Bakkal: raflar, gazoz dolabı, ekmek, veresiye defteri
+	var b = ROOMS[0]
+	goods(b, -2.9, -4.5, 3.4, snacks)
+	goods(b, 2.9, -4.5, 3.4, snacks)
+	box(b + Vector3(4.4, 1.1, -1.0), Vector3(0.8, 2.2, 1.8), Color(0.8, 0.05, 0.05))
+	for i in 9:
+		cyl(b + Vector3(3.95, 0.6 + (i / 3) * 0.6, -1.5 + (i % 3) * 0.5), 0.1, 0.05, 0.4, snacks[i % 6])
+	for i in 6:
+		ball(b + Vector3(-4.2, 0.75, -1.8 + i * 0.35), 0.2, Color(0.8, 0.55, 0.2))
+	box(b + Vector3(-4.2, 0.3, -0.9), Vector3(0.8, 0.6, 2.4), wood)
+	box(b + Vector3(1.2, 1.04, -2.5), Vector3(0.5, 0.06, 0.35), Color(0.1, 0.2, 0.5))
+	label(b + Vector3(1.2, 1.35, -2.4), 0.0, "Veresiye")
+	# Çay ocağı: masalar, tabureler, ince belli, semaver
+	var c = ROOMS[1]
+	for spot in [Vector3(-3, 0, 1), Vector3(3, 0, 1), Vector3(-3, 0, -1.6), Vector3(3, 0, -1.6)]:
+		cyl(c + spot + Vector3.UP * 0.75, 0.6, 0.6, 0.08, wood)
+		cyl(c + spot + Vector3.UP * 0.37, 0.08, 0.08, 0.74, Color(0.1, 0.1, 0.1))
+		for k in [-0.3, 0.3]:
+			cyl(c + spot + Vector3(k, 0.9, 0), 0.05, 0.08, 0.2, Color(0.7, 0.15, 0.05))
+			cyl(c + spot + Vector3(k * 3.3, 0.25, 0), 0.25, 0.25, 0.5, Color(0.2, 0.3, 0.6))
+	cyl(c + Vector3(-1.2, 1.4, -2.6), 0.3, 0.25, 0.8, Color(0.75, 0.76, 0.8))
+	# Berber: aynalar, koltuklar, berber direği
+	var d = ROOMS[2]
+	for x in [-3.2, 0.0, 3.2]:
+		box(d + Vector3(x, 1.7, -4.85), Vector3(1.6, 1.4, 0.06), Color(0.75, 0.88, 0.95))
+		box(d + Vector3(x, 0.95, -4.6), Vector3(1.8, 0.1, 0.5), wood)
+	for x in [-3.2, 3.2]:
+		box(d + Vector3(x, 0.55, -3.0), Vector3(0.9, 0.25, 0.8), Color(0.55, 0.05, 0.05))
+		box(d + Vector3(x, 1.1, -2.65), Vector3(0.9, 1.0, 0.15), Color(0.55, 0.05, 0.05))
+		cyl(d + Vector3(x, 0.22, -3.0), 0.3, 0.1, 0.44, Color(0.7, 0.7, 0.72))
+	for i in 8:
+		cyl(d + Vector3(4.7, 0.8 + i * 0.2, 1.0), 0.18, 0.18, 0.2, [Color.WHITE, Color.RED, Color.WHITE, Color.BLUE][i % 4])
+	# Tamirci: lastikler, alet panosu, varil
+	var t = ROOMS[3]
+	for i in 4:
+		for k in 3 - i % 2:
+			cyl(t + Vector3(-4.2, 0.15 + k * 0.3, -2.0 + i * 1.1), 0.45, 0.45, 0.26, Color(0.06, 0.06, 0.06))
+	box(t + Vector3(-2.8, 1.7, -4.85), Vector3(3.0, 1.6, 0.06), wood)
+	for i in 8:
+		box(t + Vector3(-4.0 + i * 0.35, 1.7, -4.78), Vector3(0.1, 0.5 + (i % 3) * 0.2, 0.05), Color(0.75, 0.76, 0.8))
+	for i in 3:
+		cyl(t + Vector3(4.1, 0.6, -3.5 + i * 1.0), 0.4, 0.4, 1.2, snacks[i])
+
 func draw_ui():
 	buttons.clear()
 	if page == "menu":
@@ -859,24 +1162,31 @@ func draw_ui():
 			text(600, 650, msg, 34, Color.YELLOW)
 			msg_time -= get_process_delta_time()
 	elif page == "talk":
-		ui.draw_rect(Rect2(100, 290, 1000, 110), Color(0, 0, 0, 0.8))
-		text(130, 355, "Tesbihli Rıfat: Hayırdır yeğen, işler nasıl?")
-		var lines = ["İş var mı abi?", "Bir çay ısmarla (50 TL)", "Görüşürüz abi"]
-		for i in 3:
-			button(Rect2(100, 420 + i * 90, 1000, 75), lines[i], answer.bind(i))
+		var who = NPCS[talk_who]
+		panel(Rect2(100, 270, 380, 62), Color(0.95, 0.72, 0.15), Color(0.6, 0.45, 0.1))
+		center_text(Vector2(290, 301), who[0], 30, Color.WHITE)
+		panel(Rect2(100, 340, 1000, 90), Color(0, 0, 0, 0.8), Color(1, 1, 1, 0.15))
+		text(130, 397, who[2])
+		for i in who[3].size():
+			button(Rect2(100, 442 + i * 68, 1000, 62), who[3][i], answer.bind(i))
 	else:
 		ui.draw_rect(Rect2(30, 30, 200, 200), Color(0.1, 0.15, 0.2, 0.85))
 		for w in walls:
 			dot(w, Color.GRAY)
 		dot(SPOTS[job % 4], Color.YELLOW)
 		dot(bikes[selected].position, Color.CYAN)
-		dot(player.position, Color.RED)
+		dot(SPOTS[inside] if inside >= 0 else player.position, Color.RED)
 		text(30, 270, "Görev: " + PLACES[job % 4], 30, Color.BLACK)
 		center_text(Vector2(1420, 50), "%02d:%02d   Gün %d" % [int(clock) / 60, int(clock) % 60, day], 32, Color.WHITE)
 		panel(Rect2(1240, 74, 330, 76), Color(0.95, 0.9, 0.78, 0.95), Color(0.6, 0.45, 0.2))
 		cash(Vector2(1295, 112), 0.9)
 		center_text(Vector2(1450, 112), "%d TL" % money, 40, Color(0.55, 0.95, 0.45))
-		gauge(Vector2(250, 30), 0, 100.0)
+		gauge(Vector2(250, 30), 0, 100.0 - damage)
+		text(250, 130, "Benzin %%%d" % int(fuel), 28, Color.WHITE if fuel > 20 else Color.RED)
+		if active:
+			text(420, 225, "%s  •  %d sn" % [QUESTS[quest % 4][0], int(time_left)], 32, Color.YELLOW)
+		if debt > 0:
+			text(250, 166, "Rıfat'a borç: %d TL" % debt, 26, Color(1.0, 0.6, 0.5))
 		gauge(Vector2(322, 30), 1, food)
 		gauge(Vector2(394, 30), 2, water)
 		if riding >= 0:
@@ -893,8 +1203,13 @@ func draw_ui():
 		var center = stick_from if stick_id >= 0 else Vector2(180, 560)
 		ui.draw_circle(center, 90, Color(0, 0, 0, 0.25))
 		ui.draw_circle(center + stick * 60, 35, Color.WHITE)
-		var label = "İN" if riding >= 0 else ("KONUŞ" if player.position.distance_to(TALKER) < 3 else "BİN")
+		var label = "İN" if riding >= 0 else ("KONUŞ" if near_npc() >= 0 else "BİN")
 		button(Rect2(1400, 400, 160, 100), label, act, true)
+		button(Rect2(1420, 165, 150, 80), "1. ŞAHIS" if not first_person else "3. ŞAHIS", switch_view)
+		if riding < 0:
+			button(Rect2(1210, 300, 160, 90), "TESBİH", tesbih)
+			if inside >= 0 or near_door() >= 0:
+				button(Rect2(1210, 420, 160, 100), "ÇIK" if inside >= 0 else "GİR", door, true)
 		if riding >= 0:
 			button(GAS, "GAZ", Callable(self, "nothing"), true)
 			button(BRAKE, "FREN", Callable(self, "nothing"))
@@ -927,6 +1242,7 @@ func new_game():
 		confirm_new = true
 		return
 	DirAccess.remove_absolute("user://kayit.dat")
+	DirAccess.remove_absolute("user://ek.dat")
 	get_tree().reload_current_scene()
 
 func dot(p, c):
